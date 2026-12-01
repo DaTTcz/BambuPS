@@ -506,6 +506,8 @@
     var watchTimer   = null;
     var mjpegTimer   = null;
     var frameLoop    = 0;      // číslo běžící smyčky snímků (0 = žádná)
+    var fetchAbort   = null;   // AbortController čteného MJPEG streamu
+    var framesVia    = null;   // 'stream' | 'poll' - jak běží režim frames
 
     function getEl(id) { return document.getElementById(id); }
 
@@ -541,10 +543,12 @@
     function setStatus() {
         var s = getEl('cam-status');
         if (!s) return;
-        var labels = { mjpeg: '● Live (MJPEG)', frames: '● Live (snímky)' };
+        var labels = { mjpeg: '● Live (MJPEG)', frames: framesVia === 'poll' ? '● Live (snímky)' : '● Live (MJPEG)' };
         var tips   = {
             mjpeg:  'Prohlížeč neumí H.264 - obraz se překóduje do MJPEG (vyšší zátěž serveru)',
-            frames: 'Prohlížeč neumí H.264 ani MJPEG - obraz se skládá z rychle po sobě načítaných snímků',
+            frames: framesVia === 'poll'
+                ? 'Prohlížeč neumí H.264 ani MJPEG - obraz se skládá z rychle po sobě načítaných snímků'
+                : 'Prohlížeč neumí H.264 ani MJPEG v obrázku - MJPEG stream čte a vykresluje BambuPS',
         };
         if (isStreaming) {
             s.textContent = labels[mode] || '● Live';
@@ -620,13 +624,97 @@
         }, 8000);
     }
 
-    // Snímky z go2rtc jeden za druhým (další se načte, až je předchozí hotový)
+    // Režim frames: nejdřív MJPEG stream přečtený přes fetch() - snímky z něj
+    // vyřezáváme sami (JPEG začíná FF D8, končí FF D9) a vykreslujeme přes
+    // blob URL. Plná rychlost streamu i v prohlížečích, které MJPEG v <img>
+    // neumí (Servo). Když prohlížeč neumí číst stream, zbývá polling snímků.
     function startFrames() {
-        var loop = ++frameLoop, errors = 0;
+        var loop = ++frameLoop;
+        if (window.fetch && window.ReadableStream && window.AbortController && window.URL && URL.createObjectURL) {
+            startStreamFrames(loop);
+        } else {
+            startPollFrames(loop);
+        }
+    }
+
+    function frameTarget() {
+        return visible('camera-fullscreen') ? 'camera-img-fs' : 'camera-img';
+    }
+
+    function startStreamFrames(loop) {
+        framesVia = 'stream';
+        setStatus();
+        var ctrl = new AbortController();
+        fetchAbort = ctrl;
+        var buf = new Uint8Array(0), gotFrame = false, busy = false, pending = null, lastUrl = null;
+
+        // bez snímku do 8 s -> polling
+        var guard = setTimeout(function () {
+            if (!gotFrame && loop === frameLoop) { ctrl.abort(); startPollFrames(loop); }
+        }, 8000);
+
+        function show(blob) {
+            if (busy) { pending = blob; return; }   // zahodit mezisnímky, kreslit jen poslední
+            busy = true;
+            var url = URL.createObjectURL(blob);
+            swapImage(frameTarget(), url, function () {
+                if (lastUrl) URL.revokeObjectURL(lastUrl);
+                lastUrl = url;
+                busy = false;
+                if (pending) { var p = pending; pending = null; show(p); }
+            }, function () {
+                URL.revokeObjectURL(url);
+                busy = false;
+            });
+        }
+
+        function indexOf2(a, b0, b1, from) {
+            for (var k = from; k < a.length - 1; k++) {
+                if (a[k] === b0 && a[k + 1] === b1) return k;
+            }
+            return -1;
+        }
+
+        fetch(mjpegUrl + '&t=' + Date.now(), { signal: ctrl.signal, cache: 'no-store' }).then(function (res) {
+            if (!res.ok || !res.body || !res.body.getReader) throw new Error('stream');
+            var reader = res.body.getReader();
+            function pump() {
+                return reader.read().then(function (r) {
+                    if (r.done || loop !== frameLoop) return;
+                    var merged = new Uint8Array(buf.length + r.value.length);
+                    merged.set(buf);
+                    merged.set(r.value, buf.length);
+                    buf = merged;
+                    var start, end, last = null;
+                    while ((start = indexOf2(buf, 0xFF, 0xD8, 0)) >= 0 && (end = indexOf2(buf, 0xFF, 0xD9, start + 2)) >= 0) {
+                        last = buf.slice(start, end + 2);
+                        buf = buf.slice(end + 2);
+                    }
+                    if (buf.length > 4 * 1024 * 1024) buf = new Uint8Array(0);   // pojistka proti nesmyslům
+                    if (last) {
+                        gotFrame = true;
+                        clearTimeout(guard);
+                        show(new Blob([last], { type: 'image/jpeg' }));
+                    }
+                    return pump();
+                });
+            }
+            return pump();
+        }).catch(function () {
+            clearTimeout(guard);
+            if (loop !== frameLoop || !isStreaming) return;      // zastaveno uživatelem
+            gotFrame ? stopStream() : startPollFrames(loop);     // stream spadl / nejde číst
+        });
+    }
+
+    // Poslední záchrana: snímky z go2rtc jeden za druhým (další až po načtení předchozího)
+    function startPollFrames(loop) {
+        framesVia = 'poll';
+        setStatus();
+        var errors = 0;
         function next() {
             if (!isStreaming || mode !== 'frames' || loop !== frameLoop) return;
-            var id = visible('camera-fullscreen') ? 'camera-img-fs' : 'camera-img';
-            swapImage(id, frameUrl + '&t=' + Date.now(), function () {
+            swapImage(frameTarget(), frameUrl + '&t=' + Date.now(), function () {
                 errors = 0;
                 setTimeout(next, 200);
             }, function () {
@@ -667,6 +755,7 @@
     function stopStream(silent) {
         isStreaming = false;
         frameLoop++;
+        if (fetchAbort) { try { fetchAbort.abort(); } catch (e) {} fetchAbort = null; }
         clearInterval(watchTimer);
         clearTimeout(mjpegTimer);
         var img = getEl('camera-img'), video = getEl('camera-video');
