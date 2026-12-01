@@ -592,6 +592,8 @@ server {
     location /go2rtc/ {
         proxy_pass http://127.0.0.1:1984/;
         proxy_http_version 1.1;
+        proxy_buffering off;        # MJPEG stream bez zpoždění
+        proxy_read_timeout 1h;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_set_header Host \$host;
