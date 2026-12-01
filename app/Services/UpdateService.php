@@ -189,7 +189,9 @@ class UpdateService
         $path = config('bambups.app_path');
 
         $command = match ($step) {
-            'fetch'    => 'git fetch --tags 2>&1',
+            // --force: tag přesunutý na GitHubu (smazaný a vydaný znovu) přepíše
+            // i místní; bez něj fetch skončí "would clobber existing tag"
+            'fetch'    => 'git fetch --tags --force 2>&1',
             // -f: adresář appky spravuje updater - lokální změny trackovaných
             // souborů (typicky package-lock.json přepsaný npm) nesmí update zablokovat.
             'checkout' => 'git checkout -f ' . escapeshellarg($targetVersion) . ' 2>&1',
