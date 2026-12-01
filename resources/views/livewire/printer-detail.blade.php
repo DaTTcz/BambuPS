@@ -498,31 +498,40 @@
     var snapshotUrl = '{{ route("printer.snapshot", $printer->id) }}';
     var streamSrc   = 'printer_{{ $printer->id }}';
     var mjpegUrl    = '/go2rtc/api/stream.mjpeg?src=' + streamSrc;
+    var frameUrl    = '/go2rtc/api/frame.jpeg?src=' + streamSrc;
     var MODE_KEY    = 'bps-camera-mode';
     var isStreaming  = false;
-    var mode         = null;   // 'mse' | 'webrtc' | 'mjpeg'
+    var mode         = null;   // 'mse' | 'webrtc' | 'mjpeg' | 'frames'
     var snapshotInterval = null;
     var watchTimer   = null;
+    var mjpegTimer   = null;
+    var frameLoop    = 0;      // číslo běžící smyčky snímků (0 = žádná)
 
     function getEl(id) { return document.getElementById(id); }
 
-    // Umí prohlížeč H.264? Chromium bez proprietárních kodeků ho v MSE nemá
-    // (go2rtc pak hlásí "codecs not matched: video:H264") - WebRTC ho mít může
-    // (OpenH264), jinak zbývá MJPEG, který go2rtc překóduje přes ffmpeg.
+    // Režim živého obrazu podle prohlížeče:
+    //  mse    - H.264 přes MediaSource (Chrome, Firefox, Safari)
+    //  webrtc - H.264 jen ve WebRTC (Chromium bez proprietárních kodeků)
+    //  mjpeg  - go2rtc překóduje přes ffmpeg
+    //  frames - rychle po sobě načítané snímky (prohlížeč neumí ani MJPEG, např. Servo)
     function detectMode() {
         try {
             var saved = sessionStorage.getItem(MODE_KEY);
-            if (saved === 'mjpeg') return 'mjpeg';
+            if (saved === 'mjpeg' || saved === 'frames') return saved;
         } catch (e) {}
         var MS = window.ManagedMediaSource || window.MediaSource;
         try {
-            if (MS && MS.isTypeSupported('video/mp4; codecs="avc1.640029"')) return 'mse';
+            if (MS && MS.isTypeSupported && MS.isTypeSupported('video/mp4; codecs="avc1.640029"')) return 'mse';
         } catch (e) {}
         try {
             var caps = window.RTCRtpReceiver && RTCRtpReceiver.getCapabilities && RTCRtpReceiver.getCapabilities('video');
             if (caps && caps.codecs.some(function (c) { return /h264/i.test(c.mimeType); })) return 'webrtc';
         } catch (e) {}
         return 'mjpeg';
+    }
+
+    function remember(m) {
+        try { sessionStorage.setItem(MODE_KEY, m); } catch (e) {}
     }
 
     function iframeUrl() {
@@ -532,10 +541,15 @@
     function setStatus() {
         var s = getEl('cam-status');
         if (!s) return;
+        var labels = { mjpeg: '● Live (MJPEG)', frames: '● Live (snímky)' };
+        var tips   = {
+            mjpeg:  'Prohlížeč neumí H.264 - obraz se překóduje do MJPEG (vyšší zátěž serveru)',
+            frames: 'Prohlížeč neumí H.264 ani MJPEG - obraz se skládá z rychle po sobě načítaných snímků',
+        };
         if (isStreaming) {
-            s.textContent = mode === 'mjpeg' ? '● Live (MJPEG)' : '● Live';
+            s.textContent = labels[mode] || '● Live';
             s.className = 'text-xs text-red-500';
-            s.title = mode === 'mjpeg' ? 'Prohlížeč neumí H.264 - obraz se překóduje do MJPEG (vyšší zátěž serveru)' : '';
+            s.title = tips[mode] || '';
         } else {
             s.textContent = '● Snapshot';
             s.className = 'text-xs text-green-500';
@@ -543,43 +557,91 @@
         }
     }
 
+    // Načte obrázek na pozadí a teprve hotový vymění - prvek se mezitím
+    // nevyprázdní a stránka neposkočí (Servo jinak ztratí výšku obrázku).
+    function swapImage(id, url, onOk, onFail) {
+        var pre = new Image();
+        pre.onload = function () {
+            var cur = getEl(id);
+            if (!cur) return;
+            pre.onload = pre.onerror = null;
+            pre.id = id;
+            pre.className = cur.className;
+            pre.alt = cur.alt;
+            cur.replaceWith(pre);
+            if (onOk) onOk();
+        };
+        pre.onerror = function () { if (onFail) onFail(); };
+        pre.src = url;
+    }
+
+    function visible(id) {
+        var el = getEl(id);
+        return el && !el.classList.contains('hidden');
+    }
+
+    function switchMode(next) {
+        remember(next);
+        var wasFs = visible('camera-fullscreen');
+        stopStream(true);
+        mode = next;
+        startStream();
+        if (wasFs) openFullscreen();
+    }
+
     // Hláška go2rtc v iframu (stejná doména) - když kodek nesedí, přepnout na MJPEG
     function watchCodecError() {
         clearInterval(watchTimer);
         var tries = 0;
         watchTimer = setInterval(function () {
-            if (!isStreaming || mode === 'mjpeg' || ++tries > 20) { clearInterval(watchTimer); return; }
+            if (!isStreaming || (mode !== 'mse' && mode !== 'webrtc') || ++tries > 20) { clearInterval(watchTimer); return; }
             try {
                 var doc = getEl('camera-video').contentDocument;
                 var text = doc && doc.body ? doc.body.innerText : '';
                 if (/codecs not matched|not supported|unsupported/i.test(text)) {
                     clearInterval(watchTimer);
-                    switchToMjpeg();
+                    switchMode('mjpeg');
                 }
             } catch (e) { clearInterval(watchTimer); }
         }, 1000);
     }
 
-    function switchToMjpeg() {
-        try { sessionStorage.setItem(MODE_KEY, 'mjpeg'); } catch (e) {}
-        var wasFs = getEl('camera-fullscreen') && !getEl('camera-fullscreen').classList.contains('hidden');
-        stopStream(true);
-        mode = 'mjpeg';
-        startStream();
-        if (wasFs) openFullscreen();
+    // MJPEG do <img>; když ho prohlížeč neumí (chyba nebo do 8 s žádný obraz) -> snímky
+    function startMjpeg() {
+        var img = getEl('camera-img');
+        if (!img) return;
+        img.classList.remove('hidden');
+        img.onerror = function () { if (isStreaming && mode === 'mjpeg') switchMode('frames'); };
+        img.src = mjpegUrl + '&t=' + Date.now();
+        clearTimeout(mjpegTimer);
+        mjpegTimer = setTimeout(function () {
+            var cur = getEl('camera-img');
+            if (isStreaming && mode === 'mjpeg' && cur && !cur.naturalWidth) switchMode('frames');
+        }, 8000);
     }
 
-    function showImage(img, url, onFail) {
-        img.onerror = onFail || null;
-        img.src = url;
+    // Snímky z go2rtc jeden za druhým (další se načte, až je předchozí hotový)
+    function startFrames() {
+        var loop = ++frameLoop, errors = 0;
+        function next() {
+            if (!isStreaming || mode !== 'frames' || loop !== frameLoop) return;
+            var id = visible('camera-fullscreen') ? 'camera-img-fs' : 'camera-img';
+            swapImage(id, frameUrl + '&t=' + Date.now(), function () {
+                errors = 0;
+                setTimeout(next, 200);
+            }, function () {
+                if (++errors >= 5) { stopStream(); return; }   // go2rtc nedává obraz -> zpět na snapshoty
+                setTimeout(next, 1000);
+            });
+        }
+        next();
     }
 
     function startSnapshotRefresh() {
         clearInterval(snapshotInterval);
         snapshotInterval = setInterval(function() {
             if (isStreaming) return;
-            var img = getEl('camera-img');
-            if (img) img.src = snapshotUrl + '?t=' + Date.now();
+            swapImage('camera-img', snapshotUrl + '?t=' + Date.now());
         }, 5000);
     }
 
@@ -588,13 +650,10 @@
         if (!mode) mode = detectMode();
         clearInterval(snapshotInterval);
         var img = getEl('camera-img'), video = getEl('camera-video');
-        if (mode === 'mjpeg') {
+        if (mode === 'mjpeg' || mode === 'frames') {
             if (video) { video.setAttribute('src', ''); video.classList.add('hidden'); }
-            if (img) {
-                img.classList.remove('hidden');
-                // go2rtc MJPEG nedal obraz (např. bez ffmpeg) -> zpátky na snímky
-                showImage(img, mjpegUrl + '&t=' + Date.now(), function () { stopStream(); });
-            }
+            if (img) img.classList.remove('hidden');
+            mode === 'mjpeg' ? startMjpeg() : startFrames();
         } else {
             if (img) img.classList.add('hidden');
             if (video) { video.classList.remove('hidden'); video.setAttribute('src', iframeUrl()); }
@@ -607,12 +666,19 @@
 
     function stopStream(silent) {
         isStreaming = false;
+        frameLoop++;
         clearInterval(watchTimer);
+        clearTimeout(mjpegTimer);
         var img = getEl('camera-img'), video = getEl('camera-video');
         if (video) { video.setAttribute('src', ''); video.classList.add('hidden'); }
-        if (img) { img.onerror = null; img.classList.remove('hidden'); img.src = snapshotUrl + '?t=' + Date.now(); }
+        if (img) {
+            img.onerror = null;
+            img.classList.remove('hidden');
+            if (mode === 'mjpeg') img.removeAttribute('src');   // ukončí MJPEG spojení
+            swapImage('camera-img', snapshotUrl + '?t=' + Date.now());
+        }
         var ifs = getEl('camera-img-fs');
-        if (ifs) { ifs.onerror = null; ifs.removeAttribute('src'); }
+        if (ifs && mode === 'mjpeg') ifs.removeAttribute('src');
         var b = getEl('btn-stream');
         if (b) b.textContent = '▶ Live';
         setStatus();
@@ -623,14 +689,18 @@
         var fs = getEl('camera-fullscreen');
         if (fs) fs.classList.remove('hidden');
         var vfs = getEl('camera-video-fs'), ifs = getEl('camera-img-fs');
-        if (isStreaming && mode !== 'mjpeg') {
+        if (isStreaming && (mode === 'mse' || mode === 'webrtc')) {
             if (ifs) ifs.classList.add('hidden');
             if (vfs) { vfs.classList.remove('hidden'); vfs.setAttribute('src', iframeUrl()); }
         } else {
             if (vfs) { vfs.setAttribute('src', ''); vfs.classList.add('hidden'); }
             if (ifs) {
                 ifs.classList.remove('hidden');
-                ifs.src = isStreaming ? mjpegUrl + '&t=' + Date.now() : snapshotUrl + '?t=' + Date.now();
+                if (isStreaming && mode === 'mjpeg') {
+                    ifs.src = mjpegUrl + '&t=' + Date.now();
+                } else if (!isStreaming) {
+                    swapImage('camera-img-fs', snapshotUrl + '?t=' + Date.now());
+                }   // frames: smyčka sama kreslí do celé obrazovky
             }
         }
     }
