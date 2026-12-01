@@ -13,8 +13,15 @@ class CameraProvisionService
 
     /**
      * Přegeneruje go2rtc.yaml podle všech aktivních tiskáren.
+     *
+     * Každá kamera má kromě vlastního zdroje i záložní ffmpeg zdroj s MJPEG -
+     * go2rtc sám H.264 do MJPEG nepřekóduje. Spustí se jen tehdy, když si
+     * MJPEG někdo vyžádá (prohlížeč bez H.264, např. Servo). WebRTC/MSE jedou
+     * dál přímo z prvního zdroje bez překódování.
+     *
+     * Vrací true, když se obsah souboru změnil (go2rtc pak potřebuje restart).
      */
-    public function regenerateGo2rtcConfig(): void
+    public function regenerateGo2rtcConfig(): bool
     {
         $config  = Module::getConfig('go2rtc');
         $apiPort = $config['api_port'] ?? 1984;
@@ -28,12 +35,20 @@ class CameraProvisionService
             }
             // Jednoduché uvozovky v YAML: URL může obsahovat ?, & apod.
             $source   = str_replace("'", "''", $source);
-            $streams .= "  printer_{$printer->id}: '{$source}'\n";
+            $name     = "printer_{$printer->id}";
+            $streams .= "  {$name}:\n"
+                . "    - '{$source}'\n"
+                . "    - 'ffmpeg:{$name}#video=mjpeg'\n";
         }
 
         $yaml = "api:\n  listen: :{$apiPort}\n\nrtsp:\n  listen: :8554\n\nstreams:\n{$streams}";
 
+        $old = @file_get_contents($this->go2rtcYamlPath);
+        if ($old === $yaml) {
+            return false;
+        }
         file_put_contents($this->go2rtcYamlPath, $yaml);
+        return true;
     }
 
     /**

@@ -206,10 +206,13 @@ class UpdateService
             // Démoni pod supervisorem (MQTT listener, camera:capture) drží kód
             // v paměti - bez restartu by dál jeli se starou verzí. Restartujeme
             // jen ty, které právě běží (vypnuté moduly nezapínáme). go2rtc je
-            // samostatná binárka, s kódem appky se nemění, takže ho necháme být.
+            // samostatná binárka - restartuje se jen při změně jeho konfigurace.
             // Pozn.: `supervisorctl status` vrací nenulový kód, když něco neběží,
             // proto z něj bereme jen výstup a výsledek kroku určí až restart.
-            'services' => 'progs=$(sudo supervisorctl status 2>/dev/null'
+            // Nejdřív konfigurace go2rtc podle aktuální verze (restartuje go2rtc,
+            // jen když se změnila) - příkaz má jen novější verze.
+            'services' => '{ php artisan list --raw 2>/dev/null | grep -q "^bambups:go2rtc-config" && php artisan bambups:go2rtc-config 2>&1 || true; };'
+                . ' progs=$(sudo supervisorctl status 2>/dev/null'
                 . ' | awk \'/^bambups-(mqtt|camera-[0-9]+)[[:space:]]/ && /RUNNING/ {print $1}\');'
                 . ' if [ -n "$progs" ]; then sudo supervisorctl restart $progs 2>&1;'
                 . ' else echo "Žádné běžící služby k restartu."; fi',
