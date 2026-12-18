@@ -259,7 +259,10 @@ class GcodeParserService
         $metadata['infill_density']       = $configData['sparse_infill_density'] ?? ($configData['fill_density'] ?? null);
         $metadata['infill_pattern']       = $configData['sparse_infill_pattern'] ?? ($configData['fill_pattern'] ?? null);
         $metadata['wall_loops']           = $configData['wall_loops'] ?? ($configData['perimeters'] ?? null);
-        $metadata['print_profile']        = $configData['default_print_profile'] ?? ($configData['print_settings_id'] ?? null);
+        // Skutečně použitý profil je print_settings_id; default_print_profile
+        // je jen výchozí profil tiskárny
+        $metadata['print_profile']        = ($configData['print_settings_id'] ?? '') !== ''
+            ? $configData['print_settings_id'] : ($configData['default_print_profile'] ?? null);
         $metadata['has_gcode']            = true;
 
         // ---- Podložka (Bambu klíče; Prusa profily mají jen hot_plate_temp atd. po filamentech)

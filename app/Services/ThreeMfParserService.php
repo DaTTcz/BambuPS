@@ -11,7 +11,7 @@ class ThreeMfParserService
      * Soubory se starší verzí se znovu načtou (bambups:reparse po aktualizaci,
      * případně při otevření detailu souboru).
      */
-    public const VERSION = 10;
+    public const VERSION = 11;
 
     public function parse(string $filePath): array
     {
@@ -280,7 +280,10 @@ class ThreeMfParserService
                 $metadata['infill_density']       = $json['sparse_infill_density'] ?? null;
                 $metadata['infill_pattern']       = $json['sparse_infill_pattern'] ?? null;
                 $metadata['wall_loops']           = $json['wall_loops'] ?? null;
-                $metadata['print_profile']        = $json['default_print_profile'] ?? null;
+                // Skutečně použitý profil je print_settings_id; default_print_profile
+                // je jen výchozí profil tiskárny (např. 0.20mm Standard)
+                $metadata['print_profile']        = ($json['print_settings_id'] ?? '') !== ''
+                    ? $json['print_settings_id'] : ($json['default_print_profile'] ?? null);
 
 		// Teplota podložky – podle curr_bed_type
                 $bedType    = $json['curr_bed_type'] ?? '';
