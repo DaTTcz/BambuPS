@@ -927,18 +927,21 @@ class GcodePatcherService
 
     /**
      * Vyrovnání podložky natvrdo v gcode. Bambu startovní gcode má dva bloky
-     * řízené příznakem z MQTT:
+     * řízené příznakem z MQTT (X1C/X1E ho ignorují):
      *
      *   M1002 judge_flag g29_before_print_flag
-     *   M622 J1        <- měření (G29 ...) - když je příznak zapnutý
+     *   M622 J1        <- G29 A ... (měření)
      *   M623
      *   M1002 judge_flag g29_before_print_flag
-     *   M622 J0        <- jen G28 - když je příznak vypnutý
+     *   M622 J0        <- jen G28
      *   M623
      *
-     * Zvolená větev se "rozbalí" (zůstane jen obsah bez podmínky), druhá se
-     * zakomentuje. Fáze M1002 gcode_claim_action : 1 zůstává, takže tiskárna
-     * dál hlásí stg_cur = 1 a appka měření pozná.
+     * Blok J1 se vždy "rozbalí" (bez podmínky), blok J0 (holé G28) se
+     * zakomentuje - tiskárna nikdy netiskne bez aspoň kontroly výšky:
+     *  - měřit:   G29 A -> G29 = plné měření celé desky
+     *  - neměřit: G29 A zůstává = firmware proťukne rohy a střed a když sedí
+     *             s uloženým meshem, plné měření přeskočí (jinak změří)
+     * Fáze M1002 gcode_claim_action : 1 zůstává (tiskárna hlásí stg_cur = 1).
      */
     private function patchBedLevelingContent(string $content, bool $level): string
     {
@@ -949,11 +952,10 @@ class GcodePatcherService
         $found = ['1' => 0, '0' => 0];
         $start = preg_replace_callback(
             '/^[ \t]*M1002 judge_flag g29_before_print_flag[^\n]*\n\s*M622 J([01])[^\n]*\n(.*?)^[ \t]*M623\b[^\n]*$/ms',
-            function ($m) use ($level, &$found) {
+            function ($m) use (&$found) {
                 $found[$m[1]]++;
-                $keep = ($m[1] === '1') === $level;
-                if ($keep) {
-                    return '; BambuPS: vyrovnání podložky ' . ($level ? 'ZAPNUTO' : 'VYPNUTO') . " natvrdo (bez judge_flag)\n" . rtrim($m[2], "\n");
+                if ($m[1] === '1') {
+                    return "; BambuPS: měření podložky natvrdo (bez judge_flag)\n" . rtrim($m[2], "\n");
                 }
                 $lines = explode("\n", rtrim($m[0], "\n"));
                 return implode("\n", array_map(fn ($l) => '; BambuPS off: ' . $l, $lines));
@@ -961,20 +963,28 @@ class GcodePatcherService
             $start
         );
 
-        // Soubor už měření má natvrdo (třeba dřív upravený appkou nebo ručně):
-        // nezakomentovaný G29 bez podmínky judge_flag = v pořádku
-        if ($level && $found['1'] === 0 && preg_match('/^[ \t]*G29(?![.\d])/m', $start)) {
-            $this->notes[] = 'vyrovnání podložky už je v gcode natvrdo';
-            return $start . $rest;
-        }
-        if ($level && $found['1'] === 0) {
-            throw new \RuntimeException('Ve startovním gcode nebyl nalezen blok měření podložky (g29_before_print_flag) - měření nelze vynutit.');
-        }
-        if ($found['1'] + $found['0'] > 0) {
-            $this->notes[] = $level ? 'vyrovnání podložky vynuceno v gcode' : 'vyrovnání podložky vypnuto v gcode';
+        if ($level) {
+            // Plné měření: "G29 A" na X1C/X1E jen proťukne rohy a střed
+            // a měření může přeskočit; obyčejné G29 změří celou desku.
+            $start = preg_replace('/^([ \t]*)G29 A\b[^\n]*$/m', '$1G29 ; BambuPS: plné měření (původně G29 A)', $start, -1, $countA);
+            if ($countA > 0) {
+                $this->notes[] = 'G29 A → G29 (plné měření)';
+            }
         }
 
-        return $start . $rest;
+        if ($found['1'] > 0) {
+            $this->notes[] = $level ? 'plné měření podložky v gcode' : 'jen kontrola výšky (G29 A) v gcode';
+            return $start . $rest;
+        }
+
+        // Bez bloku judge_flag: soubor už měření má natvrdo (dřív upravený
+        // appkou nebo ručně) - nezakomentovaný G29 = v pořádku
+        if (preg_match('/^[ \t]*G29(?![.\d])/m', $start)) {
+            $this->notes[] = 'měření podložky už je v gcode natvrdo';
+            return $start . $rest;
+        }
+
+        throw new \RuntimeException('Ve startovním gcode nebyl nalezen blok měření podložky (g29_before_print_flag) - soubor nebyl upraven.');
     }
 
     /** Pozice první změny vrstvy (Bambu Studio i OrcaSlicer: "; CHANGE_LAYER", starší ";LAYER_CHANGE") */

@@ -82,6 +82,13 @@ class BedMeshService
             if (Cache::has(self::pendingKey($printer)) || ($job && $job->bed_leveled)) {
                 return;
             }
+            // Tisk z appky bez měření: v gcode zůstává "G29 A" (jen kontrola
+            // výšky v pár bodech, fáze se hlásí stejně) - to není nové
+            // měření, uložené měření se nesmí "omladit"
+            $opts = $job?->options ?? [];
+            if (array_key_exists('bed_leveling', $opts) && !$opts['bed_leveling']) {
+                return;
+            }
             $bedTemp = $status['temperatures']['bed_target_temper'] ?? null;
             $bedTemp = $bedTemp !== null && $bedTemp > 0 ? (int) round($bedTemp) : ($job->bed_temp ?? null);
 
