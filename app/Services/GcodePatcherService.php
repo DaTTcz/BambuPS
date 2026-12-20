@@ -8,8 +8,11 @@ namespace App\Services;
  * Pracuje vždy na DOČASNÉ KOPII .3mf - originál na disku zůstává netknutý.
  * Upravuje jen to, co slicer dosadil natvrdo už při slicování (teploty,
  * {if}-bloky ve startovním gcode). Věci, které firmware vyhodnocuje za
- * běhu (M1002 judge_flag ... - vyrovnání, kalibrace průtoku, timelapse),
- * se řídí příznaky v MQTT příkazu a gcode kvůli nim měnit nepotřebujeme.
+ * běhu (M1002 judge_flag ... - kalibrace průtoku, timelapse), se řídí
+ * příznaky v MQTT příkazu. VÝJIMKA: vyrovnání podložky - X1C příznak
+ * bed_leveling z MQTT nespolehlivě ignoruje, proto se blok
+ * "judge_flag g29_before_print_flag" v gcode natvrdo zapne / vypne
+ * (viz patchBedLevelingContent).
  */
 class GcodePatcherService
 {
@@ -68,7 +71,7 @@ class GcodePatcherService
      * @param int[]      $skipObjects ID objektů (unique label id), které se z gcode odstraní
      * @return string Cesta k dočasnému patchnutému souboru (smaž po použití!)
      */
-    public function patch(string $sourcePath, int $plateIndex, ?array $bed, array $nozzleMap = [], ?string $printerModel = null, array $skipObjects = []): string
+    public function patch(string $sourcePath, int $plateIndex, ?array $bed, array $nozzleMap = [], ?string $printerModel = null, array $skipObjects = [], ?bool $bedLeveling = null): string
     {
         $this->notes     = [];
         $this->timeRatio = 1.0;
@@ -98,6 +101,9 @@ class GcodePatcherService
             }
             if ($nozzleMap) {
                 $content = $this->patchNozzleContent($content, $nozzleMap);
+            }
+            if ($bedLeveling !== null) {
+                $content = $this->patchBedLevelingContent($content, $bedLeveling);
             }
             if ($skipObjects) {
                 $content = $this->patchSkipObjectsContent($content, $skipObjects);
@@ -917,6 +923,52 @@ class GcodePatcherService
 
         $split = $this->findFirstLayerOffset($content) ?? strlen($content);
         return (bool) preg_match('/^M97[67] S/m', substr($content, 0, $split));
+    }
+
+    /**
+     * Vyrovnání podložky natvrdo v gcode. Bambu startovní gcode má dva bloky
+     * řízené příznakem z MQTT:
+     *
+     *   M1002 judge_flag g29_before_print_flag
+     *   M622 J1        <- měření (G29 ...) - když je příznak zapnutý
+     *   M623
+     *   M1002 judge_flag g29_before_print_flag
+     *   M622 J0        <- jen G28 - když je příznak vypnutý
+     *   M623
+     *
+     * Zvolená větev se "rozbalí" (zůstane jen obsah bez podmínky), druhá se
+     * zakomentuje. Fáze M1002 gcode_claim_action : 1 zůstává, takže tiskárna
+     * dál hlásí stg_cur = 1 a appka měření pozná.
+     */
+    private function patchBedLevelingContent(string $content, bool $level): string
+    {
+        $split = $this->findFirstLayerOffset($content) ?? strlen($content);
+        $start = substr($content, 0, $split);
+        $rest  = substr($content, $split);
+
+        $found = ['1' => 0, '0' => 0];
+        $start = preg_replace_callback(
+            '/^[ \t]*M1002 judge_flag g29_before_print_flag[^\n]*\n\s*M622 J([01])[^\n]*\n(.*?)^[ \t]*M623\b[^\n]*$/ms',
+            function ($m) use ($level, &$found) {
+                $found[$m[1]]++;
+                $keep = ($m[1] === '1') === $level;
+                if ($keep) {
+                    return '; BambuPS: vyrovnání podložky ' . ($level ? 'ZAPNUTO' : 'VYPNUTO') . " natvrdo (bez judge_flag)\n" . rtrim($m[2], "\n");
+                }
+                $lines = explode("\n", rtrim($m[0], "\n"));
+                return implode("\n", array_map(fn ($l) => '; BambuPS off: ' . $l, $lines));
+            },
+            $start
+        );
+
+        if ($level && $found['1'] === 0) {
+            throw new \RuntimeException('Ve startovním gcode nebyl nalezen blok měření podložky (g29_before_print_flag) - měření nelze vynutit.');
+        }
+        if ($found['1'] + $found['0'] > 0) {
+            $this->notes[] = $level ? 'vyrovnání podložky vynuceno v gcode' : 'vyrovnání podložky vypnuto v gcode';
+        }
+
+        return $start . $rest;
     }
 
     /** Pozice první změny vrstvy (Bambu Studio i OrcaSlicer: "; CHANGE_LAYER", starší ";LAYER_CHANGE") */

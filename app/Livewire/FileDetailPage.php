@@ -570,9 +570,17 @@ class FileDetailPage extends Component
                 return; // chyba už je v toastu
             }
 
+            // Vyrovnání podložky podle zvoleného režimu. X1C příznak z MQTT
+            // ignoruje, takže se zapíše i natvrdo do gcode (patcher níže).
+            $this->useBedLeveling = match ($this->bedLevelingMode) {
+                'always' => true,
+                default  => $this->bedLevelingAdvice['level'] ?? true,
+            };
+
             // Vynechané objekty se z gcode odstraní ještě před odesláním
-            // (spolehlivější než příkaz tiskárně po startu tisku)
-            if ($bed || $nozzleMap || $this->skipObjects) {
+            // (spolehlivější než příkaz tiskárně po startu tisku).
+            // Patchuje se vždy - kvůli vyrovnání podložky.
+            {
                 $patcher     = new \App\Services\GcodePatcherService();
                 $patchedPath = $patcher->patch(
                     $localPath,
@@ -581,6 +589,7 @@ class FileDetailPage extends Component
                     $nozzleMap,
                     $this->file->metadata['printer_model'] ?? null,
                     $this->skipObjects,
+                    $this->useBedLeveling,
                 );
                 $uploadPath = $patchedPath;
                 \Log::info('Gcode upraven před tiskem: ' . implode('; ', $patcher->notes));
@@ -605,12 +614,6 @@ class FileDetailPage extends Component
                 'slot'           => (int) $m['slot'],
                 'extruder_index' => (int) ($m['extruder_index'] ?? 0),
             ], array_values($this->amsMapping));
-
-            // Vyrovnání podložky podle zvoleného režimu
-            $this->useBedLeveling = match ($this->bedLevelingMode) {
-                'always' => true,
-                default  => $this->bedLevelingAdvice['level'] ?? true,
-            };
 
             $taskId = $driver->startPrint(new \App\Printers\PrintRequest(
                 remoteName: $this->file->original_name,

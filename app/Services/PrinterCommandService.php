@@ -100,6 +100,9 @@ class PrinterCommandService
             $payload['print']['ams_mapping2'] = $amsMapping2;
         }
 
+        // Pro ladění: co přesně odešlo tiskárně (volby kalibrací apod.)
+        \Log::info("Start tisku [{$this->printer->name}]: " . json_encode($payload['print'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+
         return $this->send($payload);
     }
 
