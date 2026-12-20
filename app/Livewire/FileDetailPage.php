@@ -342,7 +342,7 @@ class FileDetailPage extends Component
         if ($this->selectedBedPlate && $originalBedType && $this->selectedBedPlate !== $originalBedType) {
             return [
                 'level'  => true,
-                'reason' => "Soubor je naslicovaný pro jinou podložku ({$originalBedType}) - podložka se před tiskem změří znovu.",
+                'reason' => 'Tiskne se na jinou podložku, než pro kterou je soubor naslicovaný.',
             ];
         }
 

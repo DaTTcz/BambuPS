@@ -523,7 +523,7 @@
                                             $fromTex = stripos($file->metadata['bed_type_canonical'] ?? $file->metadata['bed_type'] ?? '', 'textured') !== false;
                                             $toTex   = stripos($selectedBedPlate, 'textured') !== false;
                                         @endphp
-                                        ⚠️ Jiná podložka, než pro kterou byl soubor naslicovaný ({{ $file->metadata['bed_type'] ?? '?' }}) - appka v kopii souboru změní teplotu podložky{{ $toTex && !$fromTex ? ', přidá pevnou korekci výšky pro Textured PEI (stejnou jako Bambu)' : '' }}{{ $fromTex && !$toTex ? ', odebere korekci výšky pro Textured PEI' : '' }} a před tiskem podložku změří.
+                                        ⚠️ Jiná podložka, než pro kterou byl soubor naslicovaný ({{ $file->metadata['bed_type'] ?? '?' }}) - appka v kopii souboru změní teplotu podložky{{ $toTex && !$fromTex ? ', přidá pevnou korekci výšky pro Textured PEI (stejnou jako Bambu)' : '' }}{{ $fromTex && !$toTex ? ', odebere korekci výšky pro Textured PEI' : '' }}.
                                     </p>
                                 @endif
                             </div>
