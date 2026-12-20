@@ -961,6 +961,12 @@ class GcodePatcherService
             $start
         );
 
+        // Soubor už měření má natvrdo (třeba dřív upravený appkou nebo ručně):
+        // nezakomentovaný G29 bez podmínky judge_flag = v pořádku
+        if ($level && $found['1'] === 0 && preg_match('/^[ \t]*G29(?![.\d])/m', $start)) {
+            $this->notes[] = 'vyrovnání podložky už je v gcode natvrdo';
+            return $start . $rest;
+        }
         if ($level && $found['1'] === 0) {
             throw new \RuntimeException('Ve startovním gcode nebyl nalezen blok měření podložky (g29_before_print_flag) - měření nelze vynutit.');
         }
