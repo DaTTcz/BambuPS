@@ -519,7 +519,11 @@
                                 </div>
                                 @if($selectedBedPlate !== ($file->metadata['bed_type_canonical'] ?? $file->metadata['bed_type'] ?? ''))
                                     <p class="text-xs text-amber-600 mt-1">
-                                        ⚠️ Jiná podložka, než pro kterou byl soubor naslicovaný ({{ $file->metadata['bed_type'] ?? '?' }}) - appka před tiskem upraví v kopii souboru teplotu podložky a Z-offset pro Textured PEI.
+                                        @php
+                                            $fromTex = stripos($file->metadata['bed_type_canonical'] ?? $file->metadata['bed_type'] ?? '', 'textured') !== false;
+                                            $toTex   = stripos($selectedBedPlate, 'textured') !== false;
+                                        @endphp
+                                        ⚠️ Jiná podložka, než pro kterou byl soubor naslicovaný ({{ $file->metadata['bed_type'] ?? '?' }}) - appka v kopii souboru změní teplotu podložky{{ $toTex && !$fromTex ? ', přidá pevnou korekci výšky pro Textured PEI (stejnou jako Bambu)' : '' }}{{ $fromTex && !$toTex ? ', odebere korekci výšky pro Textured PEI' : '' }} a před tiskem podložku změří.
                                     </p>
                                 @endif
                             </div>
@@ -579,16 +583,15 @@
                                 <span class="text-sm text-gray-600">Vyrovnání podložky</span>
                                 <select wire:model.live="bedLevelingMode" class="border border-gray-300 rounded-lg px-2 py-1 text-sm bg-white">
                                     <option value="auto">Automaticky</option>
-                                    <option value="always">Vždy měřit</option>
-                                    <option value="never">Nikdy neměřit</option>
+                                    <option value="always">Změřit</option>
                                 </select>
                             </div>
                             @if($bedLevelingMode === 'auto' && $advice)
                                 <p class="text-xs mt-1 {{ $advice['level'] ? 'text-amber-600' : 'text-green-700' }}">
                                     {{ $advice['level'] ? '📏 Změří se.' : '⏩ Neměří se.' }} {{ $advice['reason'] }}
                                 </p>
-                            @elseif($bedLevelingMode === 'never')
-                                <p class="text-xs mt-1 text-gray-500">Použije se mesh, který má tiskárna uložený z posledního měření.</p>
+                            @elseif($bedLevelingMode === 'always')
+                                <p class="text-xs mt-1 text-amber-600">📏 Před tiskem se podložka změří a měření se uloží pro tuto podložku a teplotu.</p>
                             @endif
                         </div>
 

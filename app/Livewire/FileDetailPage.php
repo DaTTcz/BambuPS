@@ -20,7 +20,7 @@ class FileDetailPage extends Component
     public ?int $selectingAmsForFilament = null;
     public ?int $selectingAmsUnit        = null;
     public bool $useBedLeveling   = true;
-    /** Vyrovnání podložky: auto (podle BedMeshService) | always | never */
+    /** Vyrovnání podložky: auto (podle BedMeshService) | always (změřit) */
     public string $bedLevelingMode = 'auto';
     public bool $useTimelapse     = false;
     public bool $useAms           = true;
@@ -106,10 +106,13 @@ class FileDetailPage extends Component
         }
 
         // Volby tisku
-        if (in_array($o['bed_leveling_mode'] ?? null, ['auto', 'always', 'never'], true)) {
-            $this->bedLevelingMode = $o['bed_leveling_mode'];
+        // Starý režim "never" už není - převede se na "auto"
+        if (($o['bed_leveling_mode'] ?? null) === 'always') {
+            $this->bedLevelingMode = 'always';
+        } elseif (isset($o['bed_leveling_mode'])) {
+            $this->bedLevelingMode = 'auto';
         } elseif (array_key_exists('bed_leveling', $o)) {
-            $this->bedLevelingMode = $o['bed_leveling'] ? 'always' : 'never';
+            $this->bedLevelingMode = $o['bed_leveling'] ? 'always' : 'auto';
         }
         foreach ([
             'timelapse'      => 'useTimelapse',
@@ -238,7 +241,7 @@ class FileDetailPage extends Component
         // Načteme uložené předvolby
         $defaults = session('print_defaults', []);
         $this->useBedLeveling   = $defaults['useBedLeveling']   ?? true;
-        $this->bedLevelingMode  = $defaults['bedLevelingMode']  ?? 'auto';
+        $this->bedLevelingMode  = ($defaults['bedLevelingMode'] ?? 'auto') === 'always' ? 'always' : 'auto';
         $this->useTimelapse     = $defaults['useTimelapse']      ?? false;
         $this->useAms           = $defaults['useAms']            ?? true;
         $this->useLayerInspect  = $defaults['useLayerInspect']   ?? false;
@@ -330,6 +333,19 @@ class FileDetailPage extends Component
         if (!$printer) {
             return null;
         }
+        // Tisk na jinou podložku, než pro kterou byl soubor naslicovaný:
+        // appka v kopii souboru mění teplotu a Z-offset (G29.1), takže
+        // uložený mesh nemusí sedět - v režimu "auto" vždy změřit znovu.
+        $originalBedType = $this->file->metadata['bed_type_canonical']
+            ?? $this->file->metadata['bed_type']
+            ?? '';
+        if ($this->selectedBedPlate && $originalBedType && $this->selectedBedPlate !== $originalBedType) {
+            return [
+                'level'  => true,
+                'reason' => "Soubor je naslicovaný pro jinou podložku ({$originalBedType}) - podložka se před tiskem změří znovu.",
+            ];
+        }
+
         return (new \App\Services\BedMeshService())->advise(
             $printer,
             $this->selectedBedPlate ?: ($this->file->metadata['bed_type'] ?? null),
@@ -593,7 +609,6 @@ class FileDetailPage extends Component
             // Vyrovnání podložky podle zvoleného režimu
             $this->useBedLeveling = match ($this->bedLevelingMode) {
                 'always' => true,
-                'never'  => false,
                 default  => $this->bedLevelingAdvice['level'] ?? true,
             };
 

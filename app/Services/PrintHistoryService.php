@@ -335,6 +335,13 @@ class PrintHistoryService
             'hms'              => !empty($hms) ? $hms : null,
         ]);
 
+        // Chytré vyrovnání podložky - zrušení na začátku zneplatní mesh
+        try {
+            (new BedMeshService())->jobEnded($job, $result, $layer ?: null);
+        } catch (\Throwable $e) {
+            Log::error('Mesh podložky: ' . $e->getMessage());
+        }
+
         if ($takeSnapshot) {
             $this->saveSnapshot($job);
         }
